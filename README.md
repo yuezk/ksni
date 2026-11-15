@@ -1,4 +1,4 @@
-# ksni 
+# ksni
 
 [![Build Status](https://github.com/iovxw/ksni/workflows/Rust/badge.svg)](https://github.com/iovxw/ksni/actions?query=workflow%3ARust)
 [![Crates](https://img.shields.io/crates/v/ksni.svg)](https://crates.io/crates/ksni)

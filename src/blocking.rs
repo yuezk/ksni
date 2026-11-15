@@ -176,21 +176,32 @@ fn spawn_with_options<T: Tray>(
     own_name: bool,
     assume_sni_available: bool,
 ) -> Result<Handle<T>, Error> {
-    let (handle_tx, handle_rx) = mpsc::unbounded_channel();
-    let service = service::Service::new(tray);
-    let service_loop = compat::block_on(service::run(
-        service.clone(),
-        handle_rx,
-        own_name,
-        assume_sni_available,
-    ))?;
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
-        compat::block_on(service_loop);
+        let (handle_tx, handle_rx) = mpsc::unbounded_channel();
+        let service = service::Service::new(tray);
+        // The D-Bus connection must select the runtime of its service thread,
+        // rather than inheriting a Tokio context from the blocking caller.
+        match compat::block_on(service::run(
+            service.clone(),
+            handle_rx,
+            own_name,
+            assume_sni_available,
+        )) {
+            Ok(service_loop) => {
+                let handle = Handle(crate::Handle {
+                    service: Arc::downgrade(&service),
+                    sender: handle_tx,
+                });
+                let _ = ready_tx.send(Ok(handle));
+                compat::block_on(service_loop);
+            }
+            Err(error) => {
+                let _ = ready_tx.send(Err(error));
+            }
+        }
     });
-    Ok(Handle(crate::Handle {
-        service: Arc::downgrade(&service),
-        sender: handle_tx,
-    }))
+    ready_rx.recv().expect("tray initialization thread exited")
 }
 
 impl<T: Tray> TrayMethods for T {}

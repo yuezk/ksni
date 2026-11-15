@@ -75,7 +75,8 @@ impl<T: Tray> StatusNotifierItem<T> {
         x: i32,
         y: i32,
     ) -> zbus::fdo::Result<()> {
-        if T::MENU_ON_ACTIVATE {
+        let mut service = self.0.lock().await;
+        if service.tray.menu_on_activate() {
             // a UnknownMethod is required to make ItemIsMenu work on GNOME
             // https://github.com/ubuntu/gnome-shell-extension-appindicator/blob/557dbddc8d469d1aaa302e6cf70600855dd767d1/appIndicator.js#L803
             // KDE Plasma < 6.4 also relies on this behavior
@@ -84,7 +85,6 @@ impl<T: Tray> StatusNotifierItem<T> {
             // https://invent.kde.org/plasma/plasma-workspace/-/merge_requests/5332
             Err(zbus::fdo::Error::UnknownMethod("ItemIsMenu".into()))
         } else {
-            let mut service = self.0.lock().await; // do NOT use any self methods after this
             service.call_activate(conn, x, y).await;
             Ok(())
         }
@@ -155,8 +155,9 @@ impl<T: Tray> StatusNotifierItem<T> {
     }
 
     #[zbus(property)]
-    fn item_is_menu(&self) -> zbus::fdo::Result<bool> {
-        Ok(T::MENU_ON_ACTIVATE)
+    async fn item_is_menu(&self) -> zbus::fdo::Result<bool> {
+        let service = self.0.lock().await;
+        Ok(service.get_menu_on_activate())
     }
 
     #[zbus(property)]
@@ -498,4 +499,32 @@ impl<T: Tray> DbusMenu<T> {
         revision: u32,
         parent: i32,
     ) -> zbus::Result<()>;
+}
+
+#[cfg(all(test, feature = "async-io"))]
+mod activation_tests {
+    use super::StatusNotifierItem;
+    use crate::{service::Service, Tray};
+
+    struct TestTray(bool);
+
+    impl Tray for TestTray {
+        fn id(&self) -> String {
+            "menu-activation-test".into()
+        }
+        fn menu_on_activate(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[macro_rules_attribute::apply(smol_macros::test)]
+    async fn item_is_menu_tracks_per_instance_activation_setting() {
+        let service = Service::new(TestTray(true));
+        let item = StatusNotifierItem::new(service.clone());
+        assert!(item.item_is_menu().await.unwrap());
+        service.lock().await.tray.0 = false;
+        assert!(!item.item_is_menu().await.unwrap());
+        service.lock().await.tray.0 = true;
+        assert!(item.item_is_menu().await.unwrap());
+    }
 }

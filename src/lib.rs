@@ -56,6 +56,14 @@ pub trait Tray: Sized + Send + 'static {
     /// Default is `false`
     const MENU_ON_ACTIVATE: bool = false;
 
+    /// Whether activation should open the menu for this instance.
+    ///
+    /// Defaults to [`Self::MENU_ON_ACTIVATE`]. Changes made through a handle
+    /// update are published as `ItemIsMenu` property changes.
+    fn menu_on_activate(&self) -> bool {
+        Self::MENU_ON_ACTIVATE
+    }
+
     /// It's a name that should be unique for this application and consistent
     /// between sessions, such as the application name itself.
     ///
@@ -130,11 +138,6 @@ pub trait Tray: Sized + Send + 'static {
     fn icon_theme_path(&self) -> String {
         Default::default()
     }
-
-    /// The item only support the context menu, the visualization
-    /// should prefer showing the menu or sending ContextMenu()
-    /// instead of Activate()
-    // fn item_is_menu() -> bool { false }
 
     /// The StatusNotifierItem can carry an icon that can be used by the
     /// visualization to identify the item.

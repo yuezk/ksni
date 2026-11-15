@@ -241,6 +241,10 @@ impl<T: Tray> Service<T> {
             sni_changed.insert("Category", self.get_category().into());
         }
 
+        if self.menu_on_activate_changed() {
+            sni_changed.insert("ItemIsMenu", self.get_menu_on_activate().into());
+        }
+
         if self.window_id_changed() {
             sni_changed.insert("WindowId", self.get_window_id().into());
         }
@@ -598,6 +602,7 @@ def_properties_monitor! {
     title: String,
     status: crate::Status,
     window_id: i32,
+    menu_on_activate: bool,
     icon_theme_path: String,
     icon_name: String,
     icon_pixmap: Vec<crate::Icon>,
@@ -1830,5 +1835,112 @@ mod tests {
             .await
             .expect("negative id should not error");
         assert!(!result, "negative id should return false");
+    }
+}
+
+#[cfg(all(test, unix, feature = "async-io"))]
+mod activation_tests {
+    use super::*;
+    use crate::dbus_interface::{DbusMenu, StatusNotifierItem};
+    use std::sync::atomic::AtomicUsize;
+
+    struct TestTray {
+        menu_on_activate: bool,
+        activations: Arc<AtomicUsize>,
+    }
+
+    impl Tray for TestTray {
+        fn id(&self) -> String {
+            "menu-activation-test".into()
+        }
+        fn menu_on_activate(&self) -> bool {
+            self.menu_on_activate
+        }
+        fn activate(&mut self, _: i32, _: i32) {
+            self.activations.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[macro_rules_attribute::apply(smol_macros::test)]
+    async fn menu_activation_updates_dbus_property_and_dispatch() {
+        let activations = Arc::new(AtomicUsize::new(0));
+        let service = Service::new(TestTray {
+            menu_on_activate: true,
+            activations: activations.clone(),
+        });
+        let (server_socket, client_socket) = std::os::unix::net::UnixStream::pair().unwrap();
+        let server = zbus::connection::Builder::async_io_unix_stream(server_socket)
+            .server(zbus::Guid::generate())
+            .unwrap()
+            .p2p()
+            .serve_at(SNI_PATH, StatusNotifierItem::new(service.clone()))
+            .unwrap()
+            .serve_at(MENU_PATH, DbusMenu::new(service.clone()))
+            .unwrap();
+        let client = zbus::connection::Builder::async_io_unix_stream(client_socket).p2p();
+        let (server, client) = smol::future::zip(server.build(), client.build()).await;
+        let server = server.unwrap();
+        let client = client.unwrap();
+        let proxy = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&client)
+            .destination("org.test.Tray")
+            .unwrap()
+            .path(SNI_PATH)
+            .unwrap()
+            .interface(SNI_INTERFACE)
+            .unwrap()
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .unwrap();
+        let properties = zbus::Proxy::new(
+            &client,
+            "org.test.Tray",
+            SNI_PATH,
+            "org.freedesktop.DBus.Properties",
+        )
+        .await
+        .unwrap();
+        let mut changes = properties
+            .receive_signal("PropertiesChanged")
+            .await
+            .unwrap();
+
+        for enabled in [true, false, true] {
+            if enabled != service.lock().await.tray.menu_on_activate {
+                {
+                    let mut state = service.lock().await;
+                    state.tray.menu_on_activate = enabled;
+                    state.update(&server).await.unwrap();
+                }
+                let signal = smol::future::or(
+                    async { changes.next().await.expect("property signal") },
+                    async {
+                        smol::Timer::after(std::time::Duration::from_secs(2)).await;
+                        panic!("ItemIsMenu property change was not emitted")
+                    },
+                )
+                .await;
+                let (_, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) =
+                    signal.body().deserialize().unwrap();
+                assert_eq!(
+                    bool::try_from(changed["ItemIsMenu"].clone()).unwrap(),
+                    enabled
+                );
+            }
+            assert_eq!(
+                proxy.get_property::<bool>("ItemIsMenu").await.unwrap(),
+                enabled
+            );
+            let result: zbus::Result<()> = proxy.call("Activate", &(10i32, 20i32)).await;
+            if enabled {
+                assert!(
+                    matches!(result, Err(zbus::Error::MethodError(ref name, _, _))
+                    if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod")
+                );
+            } else {
+                result.unwrap();
+            }
+        }
+        assert_eq!(activations.load(Ordering::SeqCst), 1);
     }
 }
