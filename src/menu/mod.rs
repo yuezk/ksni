@@ -1,5 +1,12 @@
 //! Types used to construct a menu
 
+#[cfg(feature = "node")]
+mod helper;
+#[cfg(feature = "node")]
+#[doc(inline)]
+#[cfg_attr(docsrs, doc(cfg(feature = "blocking")))]
+pub use helper::Node;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -80,6 +87,18 @@ pub enum MenuItem<T> {
     RadioGroup(RadioGroup<T>),
 }
 
+impl<T> fmt::Debug for MenuItem<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            MenuItem::Standard(item) => f.debug_tuple("Standard").field(item).finish(),
+            MenuItem::Separator => f.debug_tuple("Separator").finish(),
+            MenuItem::Checkmark(item) => f.debug_tuple("Checkmark").field(item).finish(),
+            MenuItem::SubMenu(item) => f.debug_tuple("SubMenu").field(item).finish(),
+            MenuItem::RadioGroup(item) => f.debug_tuple("RadioGroup").field(item).finish(),
+        }
+    }
+}
+
 /// Menu item, the standard one
 pub struct StandardItem<T> {
     /// Text of the item, except that:
@@ -127,6 +146,24 @@ pub struct StandardItem<T> {
     ///
     /// [examples/realworld.rs]: https://github.com/iovxw/ksni/blob/master/examples/realworld.rs
     pub activate: Box<dyn Fn(&mut T) + Send>,
+}
+
+impl<T> fmt::Debug for StandardItem<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("StandardItem")
+            .field("label", &self.label)
+            .field("enabled", &self.enabled)
+            .field("visible", &self.visible)
+            .field("icon_name", &self.icon_name)
+            .field("icon_data", &format!("<{} bytes>", self.icon_data.len()))
+            .field("shortcut", &self.shortcut)
+            .field("disposition", &self.disposition)
+            .field(
+                "activate",
+                &format_args!("<fn @ {:p}>", &*self.activate as *const _),
+            )
+            .finish()
+    }
 }
 
 impl<T> Default for StandardItem<T> {
@@ -206,6 +243,21 @@ pub struct SubMenu<T> {
     pub submenu: Vec<MenuItem<T>>,
 }
 
+impl<T> fmt::Debug for SubMenu<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("SubMenu")
+            .field("label", &self.label)
+            .field("enabled", &self.enabled)
+            .field("visible", &self.visible)
+            .field("icon_name", &self.icon_name)
+            .field("icon_data", &format!("<{} bytes>", self.icon_data.len()))
+            .field("shortcut", &self.shortcut)
+            .field("disposition", &self.disposition)
+            .field("submenu", &self.submenu)
+            .finish()
+    }
+}
+
 impl<T> Default for SubMenu<T> {
     fn default() -> Self {
         Self {
@@ -258,8 +310,9 @@ pub struct CheckmarkItem<T> {
     pub enabled: bool,
     /// True if the item is visible in the menu.
     pub visible: bool,
+    /// Whether the item is currently checked.
     pub checked: bool,
-    /// PNG data of the icon.
+    /// Icon name of the item, following the freedesktop.org icon spec.
     pub icon_name: String,
     /// PNG data of the icon.
     pub icon_data: Vec<u8>,
@@ -311,6 +364,25 @@ pub struct CheckmarkItem<T> {
     /// }
     /// ```
     pub activate: Box<dyn Fn(&mut T) + Send>,
+}
+
+impl<T> fmt::Debug for CheckmarkItem<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("CheckmarkItem")
+            .field("label", &self.label)
+            .field("enabled", &self.enabled)
+            .field("visible", &self.visible)
+            .field("checked", &self.checked)
+            .field("icon_name", &self.icon_name)
+            .field("icon_data", &format!("<{} bytes>", self.icon_data.len()))
+            .field("shortcut", &self.shortcut)
+            .field("disposition", &self.disposition)
+            .field(
+                "activate",
+                &format_args!("<fn @ {:p}>", &*self.activate as *const _),
+            )
+            .finish()
+    }
 }
 
 impl<T> Default for CheckmarkItem<T> {
@@ -411,6 +483,19 @@ pub struct RadioGroup<T> {
     pub options: Vec<RadioItem>,
 }
 
+impl<T> fmt::Debug for RadioGroup<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("RadioGroup")
+            .field("selected", &self.selected)
+            .field(
+                "select",
+                &format_args!("<fn @ {:p}>", &*self.select as *const _),
+            )
+            .field("options", &self.options)
+            .finish()
+    }
+}
+
 impl<T> Default for RadioGroup<T> {
     fn default() -> Self {
         Self {
@@ -430,6 +515,7 @@ impl<T> From<RadioGroup<T>> for MenuItem<T> {
 /// Not a menu item, but items of [`RadioGroup`]
 ///
 /// See [`RadioGroup`] for details
+#[derive(Debug, Clone)]
 pub struct RadioItem {
     /// Text of the item, except that:
     /// -# two consecutive underscore characters "__" are displayed as a

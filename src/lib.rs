@@ -46,6 +46,27 @@ task_local! {
     pub(crate) static NO_ABOUT_TO_SHOW: Cell<bool>;
 }
 
+/// Returns the [XDG activation token] associated with the current event.
+///
+/// On Wayland an application may only bring its own window to the front
+/// with such a token. Pass it to the toolkit (e.g. GTK's
+/// `gtk_window_set_startup_id`) before presenting the window.
+///
+/// The host usually provides a token to [`Tray::activate`], [`Tray::secondary_activate`]
+/// and [`MenuItem`] click events, within which this function returns the token, elsewhere
+/// it returns `None`.
+///
+/// Note: the delivery of the token and the triggering of the tray event are not
+/// ordered. The token may arrive at the same time as or slightly after the
+/// current event (e.g. under KDE), or never, so callers should retry
+/// (e.g. wait 1ms and call this again).
+///
+/// [XDG activation token]: https://wayland.app/protocols/xdg-activation-v1
+pub fn current_xdg_activation_token() -> Option<String> {
+    let ctx = dbus_interface::Context::from_env()?;
+    ctx.current_event_token()
+}
+
 /// A system tray, implement this to create your tray
 pub trait Tray: Sized + Send + 'static {
     /// Replaces the default activate behavior with opening the menu
@@ -509,24 +530,24 @@ async fn spawn_with_options<T: Tray>(
 ) -> Result<Handle<T>, Error> {
     let (handle_tx, handle_rx) = mpsc::unbounded_channel();
     let service = service::Service::new(tray);
-    let service_loop =
-        service::run(service.clone(), handle_rx, own_name, assume_sni_available).await?;
-    compat::spawn(service_loop);
+    let weak_state = Arc::downgrade(&service.state);
+    let service_task = service::run(service, handle_rx, own_name, assume_sni_available).await?;
+    compat::spawn(service_task);
     Ok(Handle {
-        service: Arc::downgrade(&service),
+        state: weak_state,
         sender: handle_tx,
     })
 }
 
-pub(crate) enum HandleReuest {
+pub(crate) enum HandleRequest {
     Update(oneshot::Sender<()>),
     Shutdown(oneshot::Sender<()>),
 }
 
 /// Handle to the tray
 pub struct Handle<T> {
-    service: Weak<Mutex<service::Service<T>>>,
-    sender: mpsc::UnboundedSender<HandleReuest>,
+    state: Weak<Mutex<service::State<T>>>,
+    sender: mpsc::UnboundedSender<HandleRequest>,
 }
 
 impl<T> Handle<T> {
@@ -535,11 +556,11 @@ impl<T> Handle<T> {
     /// Returns the result of `f`, returns `None` if the tray service
     /// has been shutdown.
     pub async fn update<R, F: FnOnce(&mut T) -> R>(&self, f: F) -> Option<R> {
-        if let Some(service) = self.service.upgrade() {
+        if let Some(state) = self.state.upgrade() {
             // NOTE: free the lock before send any message
-            let r = f(&mut service.lock().await.tray);
+            let r = f(&mut state.lock().await.tray);
             let (tx, rx) = oneshot::channel();
-            if self.sender.send(HandleReuest::Update(tx)).is_ok() {
+            if self.sender.send(HandleRequest::Update(tx)).is_ok() {
                 let _ = rx.await;
                 return Some(r);
             }
@@ -550,7 +571,7 @@ impl<T> Handle<T> {
     /// Shutdown the tray service
     pub fn shutdown(&self) -> ShutdownAwaiter {
         let (tx, rx) = oneshot::channel();
-        if self.sender.send(HandleReuest::Shutdown(tx)).is_ok() {
+        if self.sender.send(HandleRequest::Shutdown(tx)).is_ok() {
             ShutdownAwaiter::new(rx)
         } else {
             ShutdownAwaiter::empty()
@@ -610,7 +631,7 @@ impl std::future::Future for ShutdownAwaiter {
 impl<T> Clone for Handle<T> {
     fn clone(&self) -> Self {
         Handle {
-            service: self.service.clone(),
+            state: self.state.clone(),
             sender: self.sender.clone(),
         }
     }

@@ -180,17 +180,18 @@ fn spawn_with_options<T: Tray>(
     thread::spawn(move || {
         let (handle_tx, handle_rx) = mpsc::unbounded_channel();
         let service = service::Service::new(tray);
+        let state = Arc::downgrade(&service.state);
         // The D-Bus connection must select the runtime of its service thread,
         // rather than inheriting a Tokio context from the blocking caller.
         match compat::block_on(service::run(
-            service.clone(),
+            service,
             handle_rx,
             own_name,
             assume_sni_available,
         )) {
             Ok(service_loop) => {
                 let handle = Handle(crate::Handle {
-                    service: Arc::downgrade(&service),
+                    state,
                     sender: handle_tx,
                 });
                 let _ = ready_tx.send(Ok(handle));
